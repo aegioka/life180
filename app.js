@@ -1,6 +1,6 @@
 import { books, reference } from './books.js';
 import { plan } from './plan.js';
-import { nivEnabled, renderNivReading, setupAudio } from './scripture.js';
+import { nivEnabled, renderNivReading, setupAudio } from './scripture.js?v=firebase-niv';
 import { cloudConfigured, connectCloud } from './cloud.js';
 import {
   currentDayPatch, formatDate, localToday, makeSchedule, normalizeProgress, progressFor, reschedule,

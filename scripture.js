@@ -1,5 +1,5 @@
 import { books } from './books.js';
-import { scriptureProxyUrl } from './scripture-config.js';
+import { scriptureProxyUrl } from './scripture-config.js?v=firebase-niv';
 
 export const nivEnabled = Boolean(scriptureProxyUrl);
 

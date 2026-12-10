@@ -4,3 +4,6 @@
 .dev.vars
 .dev.vars.*
 .wrangler/
+node_modules/
+firebase-debug*.log
+.secret.local

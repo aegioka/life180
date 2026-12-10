@@ -1,0 +1,13 @@
+{
+  "name": "life180-scripture",
+  "private": true,
+  "type": "module",
+  "main": "scripture-proxy/firebase.mjs",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "14.6.0",
+    "firebase-functions": "7.4.0"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "functions": [
+    {
+      "source": ".",
+      "codebase": "life180-scripture",
+      "runtime": "nodejs22",
+      "ignore": [
+        ".git",
+        ".git/**",
+        "node_modules",
+        "node_modules/**",
+        "**/.env",
+        "**/.env.*",
+        ".firebaserc",
+      "**/.secret.local",
+      "**/.dev.vars*",
+      "**/.wrangler/**",
+        "firebase-debug*.log",
+        "assets/**",
+        "bible/**",
+        "scripts/**",
+        "README.md",
+        "index.html",
+        "styles.css",
+        "app.js",
+        "cloud.js",
+        "books.js",
+        "schedule.js",
+        "firebase-config.js",
+        "firestore.rules",
+        "scripture-config.js",
+        "scripture-copyright.html",
+        "scripture.js",
+        "scripture-proxy/server.mjs"
+      ]
+    }
+  ]
+}

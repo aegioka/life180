@@ -1,7 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { Readable } from 'node:stream';
-import scripture from './api.mjs';
+import { scriptureResponse, writeResponse } from './http.mjs';
 
 const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? '127.0.0.1';
@@ -23,43 +22,12 @@ const mime = {
   png: 'image/png',
 };
 
-const entries = new Map();
-const buckets = new Map();
-const cache = {
-  get(key) {
-    const entry = entries.get(key);
-    if (entry?.expires > Date.now()) return entry.data;
-    entries.delete(key);
-  },
-  set(key, data, seconds) {
-    if (seconds > 0) entries.set(key, { expires: Date.now() + seconds * 1000, data });
-  },
-};
-function rateLimit(address) {
-  const now = Date.now();
-  const bucket = buckets.get(address);
-  if (bucket?.until > now) return ++bucket.count <= 120;
-  buckets.set(address, { count: 1, until: now + 60_000 });
-  return true;
-}
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, entry] of entries) if (entry.expires <= now) entries.delete(key);
-  for (const [key, bucket] of buckets) if (bucket.until <= now) buckets.delete(key);
-}, 60_000).unref();
-
 async function serve(request) {
   const localOrigin = localhostOrigins[0];
   const url = new URL(request.url, localOrigin);
   if (url.pathname.startsWith('/scripture/')) {
-    const headers = new Headers(request.headers);
-    if (headers.get('Sec-Fetch-Site') === 'same-origin') {
-      headers.set('Origin', localOrigin);
-    }
-    url.pathname = url.pathname.slice('/scripture'.length);
-    return scripture.fetch(new Request(url, { method: request.method, headers }), {
-      apiKey, allowedOrigins, cache, allowRequest: () => rateLimit(request.socket.remoteAddress),
+    return scriptureResponse(request, {
+      apiKey, allowedOrigins, path: url.pathname.slice('/scripture'.length), sameOrigin: localOrigin,
     });
   }
 
@@ -79,13 +47,7 @@ async function serve(request) {
 
 createServer(async (request, reply) => {
   try {
-    const response = await serve(request);
-    reply.writeHead(response.status, Object.fromEntries(response.headers));
-    if (!response.body || request.method === 'HEAD') return reply.end();
-    const stream = Readable.fromWeb(response.body);
-    stream.on('error', () => reply.destroy());
-    reply.on('close', () => stream.destroy());
-    stream.pipe(reply);
+    await writeResponse(reply, await serve(request), request.method);
   } catch {
     if (!reply.headersSent) reply.writeHead(500);
     reply.end();

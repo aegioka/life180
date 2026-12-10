@@ -1,7 +1,7 @@
 import { plan } from '../plan.js';
 
 const textEdition = '78a9f6124f344018-01'; // NIV 2011
-const audioEdition = 'c80b6b4728544ba1-01'; // NIV Anglicised, read by David Suchet
+const audioEdition = 'c80b6b4728544ba1-11'; // NIV Anglicised with verse timing, read by David Suchet
 const apiBase = 'https://rest.api.bible/v1';
 const audioHost = 'api-bible-audio-assets-prod.s3.amazonaws.com';
 const textCacheSeconds = 7 * 24 * 60 * 60;
@@ -55,13 +55,21 @@ function readText(cache, apiKey, chapter) {
 
 function readAudio(cache, apiKey, chapter) {
   return cachedChapter(cache, 'audio/' + chapter, async () => {
-    const { data, fumsToken } = await requestChapter(apiKey, 'audio-bibles', audioEdition, chapter);
+    const { data, fumsToken } = await requestChapter(apiKey, 'audio-bibles', audioEdition, chapter, '?include-timecodes=true');
     const resource = new URL(data.resourceUrl);
     const expiresAt = Number(data.expiresAt);
     if (resource.protocol !== 'https:' || resource.host !== audioHost || !Number.isFinite(expiresAt)) {
       throw new RequestError(502, 'This recording is missing a usable audio source.');
     }
-    return { resource: resource.href, expiresAt, copyright: data.copyright, fumsToken };
+    const chapterPrefix = chapter + '.';
+    const timecodes = (Array.isArray(data.timecodes) ? data.timecodes : []).flatMap(code => {
+      const start = Number(code.start);
+      const end = Number(code.end);
+      if (typeof code.verseId !== 'string' || !code.verseId.startsWith(chapterPrefix) ||
+          code.start == null || !Number.isFinite(start) || start < 0 || !Number.isFinite(end) || end <= start) return [];
+      return [{ verse: code.verseId.slice(chapterPrefix.length), start, end }];
+    }).sort((a, b) => a.start - b.start);
+    return { resource: resource.href, expiresAt, copyright: data.copyright, fumsToken, timecodes };
   }, data => Math.min(1800, Math.floor(data.expiresAt - Date.now() / 1000 - 60)));
 }
 
@@ -87,9 +95,11 @@ export default {
 
     const url = new URL(request.url);
     const reading = /^\/reading\/([1-9]\d{0,2})$/.exec(url.pathname);
+    const text = /^\/chapter\/([A-Z0-9]{3}\.\d{1,3})$/.exec(url.pathname);
     const audio = /^\/audio\/([A-Z0-9]{3}\.\d{1,3})(\/stream)?$/.exec(url.pathname);
     const chapters = reading && chaptersByDay[Number(reading[1]) - 1];
-    if (!chapters && !(audio && chapterIds.has(audio[1]))) return json({ error: 'Reading not found.' }, 404);
+    const chapter = text?.[1] ?? audio?.[1];
+    if (!chapters && !chapterIds.has(chapter)) return json({ error: 'Reading not found.' }, 404);
     if (!apiKey) return json({ error: 'The NIV service is not configured.' }, 503);
 
     try {
@@ -100,8 +110,13 @@ export default {
         return json({ chapters: results });
       }
 
-      const recording = await readAudio(cache, apiKey, audio[1]);
-      if (!audio[2]) return json({ copyright: recording.copyright, fumsToken: recording.fumsToken });
+      if (text) return json(await readText(cache, apiKey, chapter));
+
+      const recording = await readAudio(cache, apiKey, chapter);
+      if (!audio[2]) {
+        const { copyright, fumsToken, timecodes } = recording;
+        return json({ copyright, fumsToken, timecodes });
+      }
       const range = request.headers.get('Range');
       if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) return json({ error: 'Invalid audio range.' }, 416);
 

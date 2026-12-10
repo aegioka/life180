@@ -1,6 +1,6 @@
 import { books, reference } from './books.js';
 import { plan } from './plan.js';
-import { nivEnabled, renderNivReading, setupAudio } from './scripture.js?v=firebase-niv';
+import { nivEnabled, setupScripture } from './scripture.js?v=chapter-follow';
 import { cloudConfigured, connectCloud } from './cloud.js';
 import {
   currentDayPatch, formatDate, localToday, makeSchedule, normalizeProgress, progressFor, reschedule,
@@ -12,7 +12,6 @@ const dialog = document.querySelector('#dialog');
 const accountButton = document.querySelector('#account-button');
 const announcement = document.querySelector('#announcement');
 const keyPrefix = 'life180-v1:';
-const bibleCache = new Map();
 let user = null;
 let cloud;
 let syncSession;
@@ -185,9 +184,7 @@ function render({ preserveReader = false } = {}) {
       app.querySelector('[data-reader-day]').replaceWith(previousReader);
       previousReader.querySelector('.reader-scroll').scrollTop = scrollTop;
     } else {
-      const reading = plan[day - 1];
-      setupAudio(app.querySelector('[data-reader-day]'), reading);
-      void loadReading(reading);
+      setupScripture(app.querySelector('[data-reader-day]'), plan[day - 1]);
     }
     if (previousOverview) app.querySelector('[data-overview-day]')?.replaceWith(previousOverview);
   }
@@ -235,13 +232,18 @@ function readingPage(number, view, stats) {
         <section class="card reader" data-reader-day="${number}" aria-labelledby="reader-title">
           <div class="reader-heading">
             <div><span class="eyebrow">${nivEnabled ? 'New International Version (NIV11)' : 'World English Bible'}</span><h2 id="reader-title">Scripture</h2></div>
-            <select aria-label="Jump to chapter" id="chapter-select" disabled><option>Jump to chapter</option></select>
+            <div class="chapter-navigation" aria-label="Reading chapter controls">
+              <button class="button secondary" type="button" data-chapter-nav="previous" aria-label="Previous chapter" disabled>←</button>
+              <select aria-label="Chapter" id="chapter-select"></select>
+              <button class="button secondary" type="button" data-chapter-nav="next" aria-label="Next chapter" disabled>→</button>
+              <span class="chapter-position" aria-live="polite"></span>
+            </div>
           </div>
           ${nivEnabled ? `<section class="audio-panel" aria-labelledby="audio-title">
             <div><h3 id="audio-title">Listen to Scripture</h3><p>Anglicised NIV (NIVUK) · David Suchet</p></div>
             <div class="audio-options">
-              <select aria-label="Audio chapter"></select>
-              <button class="button" type="button">Play chapter</button>
+              <button class="button" type="button" data-play-chapter>Play chapter</button>
+              <label class="follow-audio"><input type="checkbox" checked disabled> Auto-scroll with audio</label>
             </div>
             <audio controls controlslist="nodownload" preload="none" crossorigin="anonymous" hidden></audio>
             <p class="audio-status" role="status"></p>
@@ -251,11 +253,9 @@ function readingPage(number, view, stats) {
           <div class="reader-scroll" id="reader-scroll" role="region" aria-label="Scripture reading" tabindex="0"><p>Loading Scripture…</p></div>
           ${nivEnabled ? '<p class="niv-copyright"></p>' : ''}
           <div class="reader-footer">
-            ${nivEnabled ? '<a href="./scripture-copyright.html">Copyright</a><a href="https://api.bible/">Powered by API.Bible</a>' : '<span>Other translations</span>'}${day.passages.map(passage => {
-              const query = encodeURIComponent(reference(passage).replace('–', '-'));
-              return `<a href="https://www.esv.org/${query}/" target="_blank" rel="noopener">ESV<span class="sr-only"> for ${reference(passage)} (new tab)</span></a>
-                <a href="https://www.biblegateway.com/passage/?search=${query}&amp;version=NIV" target="_blank" rel="noopener">NIV<span class="sr-only"> for ${reference(passage)} (new tab)</span></a>`;
-            }).join('')}
+            ${nivEnabled ? '<a href="./scripture-copyright.html">Copyright</a><a href="https://api.bible/">Powered by API.Bible</a>' : '<span>Other translations</span>'}
+            <a data-translation="esv" target="_blank" rel="noopener">ESV<span class="sr-only"> (new tab)</span></a>
+            ${nivEnabled ? '' : '<a data-translation="niv" target="_blank" rel="noopener">NIV<span class="sr-only"> (new tab)</span></a>'}
           </div>
         </section>
         <nav class="day-links" aria-label="Reading days">
@@ -314,73 +314,6 @@ function overviewCard(day) {
     }).join('')}
   </section>`;
 }
-
-async function loadReading(day) {
-  const wrapper = app.querySelector('[data-reader-day="' + day.number + '"]');
-  const reader = wrapper.querySelector('.reader-scroll');
-  const selector = wrapper.querySelector('select');
-  try {
-    if (nivEnabled) {
-      await renderNivReading(wrapper, day);
-      return;
-    }
-    const chapters = await Promise.all(day.passages.map(async ({ book, first, last }) => {
-      if (!bibleCache.has(book)) {
-        const request = fetch('./bible/' + book + '.json').then(response => {
-          if (!response.ok) throw new Error('Scripture request failed');
-          return response.json();
-        }).catch(error => {
-          bibleCache.delete(book);
-          throw error;
-        });
-        bibleCache.set(book, request);
-      }
-      const text = await bibleCache.get(book);
-      return Array.from({ length: last - first + 1 }, (_, offset) => ({
-        book, number: first + offset, verses: text[first + offset],
-      }));
-    }));
-    const content = document.createDocumentFragment();
-    const options = [new Option('Jump to chapter', '')];
-    for (const { book, number, verses } of chapters.flat()) {
-      const section = document.createElement('section');
-      section.className = 'chapter';
-      section.id = 'chapter-' + book + '-' + number;
-      const title = books[book].name + ' ' + number;
-      const heading = document.createElement('h3');
-      heading.textContent = title;
-      section.append(heading);
-      options.push(new Option(title, section.id));
-      let paragraph;
-      for (const [verse, text, startsParagraph, note] of verses) {
-        if (!paragraph || startsParagraph) {
-          paragraph = document.createElement('p');
-          section.append(paragraph);
-        }
-        const marker = document.createElement('sup');
-        marker.className = 'verse-number';
-        marker.textContent = verse;
-        paragraph.append(marker, text + ' ');
-        if (note) {
-          const annotation = document.createElement('em');
-          annotation.className = 'small muted';
-          annotation.textContent = '[WEB note: ' + note + '] ';
-          paragraph.append(annotation);
-        }
-      }
-      content.append(section);
-    }
-    reader.replaceChildren(content);
-    selector.replaceChildren(...options);
-    selector.disabled = false;
-  } catch (error) {
-    reader.innerHTML = '<p><span></span> <button class="button secondary" data-action="retry" data-day="' + day.number + '">Try again</button></p>';
-    reader.querySelector('span').textContent = nivEnabled && error.message
-      ? 'NIV Scripture could not load. ' + error.message
-      : 'Scripture could not load.';
-  }
-}
-
 
 function progressPage({ completed, overdue, scheduledDay }) {
   const missed = new Set(overdue);
@@ -552,10 +485,6 @@ document.addEventListener('click', async event => {
     announcement.textContent = 'Your reading schedule was updated.';
   }
   if (action === 'complete') updateCheck(Number(day), !progress.checks[day]);
-  if (action === 'retry') {
-    button.disabled = true;
-    await loadReading(plan[Number(day) - 1]);
-  }
   if (action === 'play') {
     const player = document.createElement('iframe');
     player.src = 'https://www.youtube-nocookie.com/embed/' + video + '?autoplay=1&playsinline=1';
@@ -599,12 +528,6 @@ document.addEventListener('change', event => {
   if (target.id === 'progress-filter') {
     filter = target.value;
     render({ preserveReader: true });
-  }
-  if (target.id === 'chapter-select' && target.value) {
-    const chapter = document.getElementById(target.value);
-    const reader = document.getElementById('reader-scroll');
-    const offset = chapter.getBoundingClientRect().top - reader.getBoundingClientRect().top + reader.scrollTop - 12;
-    reader.scrollTo({ top: offset });
   }
   if (target.dataset.check) {
     const day = Number(target.dataset.check);

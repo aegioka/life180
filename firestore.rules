@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /life180Progress/{userId} {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == userId;
+      }
+
+      function validProgress() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['checks', 'schedule'])
+          && (!('checks' in data) || (data.checks is map && data.checks.size() <= 180))
+          && (!('schedule' in data) || (
+            data.schedule is map
+            && data.schedule.keys().hasOnly(['start', 'dates'])
+            && data.schedule.start is string && data.schedule.start.size() == 10
+            && data.schedule.dates is list && data.schedule.dates.size() == 180
+          ));
+      }
+
+      allow get: if isOwner();
+      allow create, update: if isOwner() && validProgress();
+    }
+  }
+}
+

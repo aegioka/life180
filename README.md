@@ -4,29 +4,20 @@ An independent web companion to Gateway Franklin’s Life180 Bible reading plan.
 
 ## NIV text and audio
 
-The GitHub Pages app uses a Cloudflare Worker to connect to API.Bible. It defaults to WEB on the public site until the Worker URL is set in `scripture-config.js`. Once set, the reader uses NIV 2011 and the audio player streams the Anglicised NIV read by David Suchet. The Worker serves only chapters in the reading plan. API.Bible supplies the per-chapter attribution and usage reporting tokens.
+Life180 can serve the NIV reader and David Suchet’s Anglicised NIV audio from a single Node server. It makes the licensed API.Bible requests at runtime, with the API key held by the server. The text cache expires after seven days. Audio is requested when a reader chooses a chapter.
 
-### Publish the Worker
+### Run Life180 with NIV
 
-From the repository root, run these commands with Node.js and npm available.
-
-```sh
-npx wrangler login
-npx wrangler deploy --config scripture-proxy/wrangler.toml
-npx wrangler secret put API_BIBLE_KEY --config scripture-proxy/wrangler.toml
-```
-
-Enter your API.Bible key at the secret prompt. Paste the Worker’s public `https://…workers.dev` URL into `deployedProxy` in `scripture-config.js`. Commit and push that file to deploy NIV on GitHub Pages. The public JavaScript contains only the Worker URL.
-
-The Worker allows requests from `https://aegioka.github.io` and the localhost preview on port 8080. When the church’s address is ready, add its origin to `ALLOWED_ORIGINS` in `scripture-proxy/wrangler.toml` and redeploy the Worker. Add the hostname to Firebase Authentication’s authorized domains if Google sign-in will be available there.
-
-### Preview the NIV reader locally
-
-Start the static site on port 8080 and run the Worker separately. The local site uses the Worker on port 8787 when `deployedProxy` is empty.
+Use Node.js 22 or later. In the repo root, create a local `.env` file with `API_BIBLE_KEY` set to your API.Bible key. Git ignores this file. Run:
 
 ```sh
-python -m http.server 8080 --bind 127.0.0.1
-npx wrangler dev --config scripture-proxy/wrangler.toml --port 8787
+node --env-file=.env scripture-proxy/server.mjs
 ```
 
-For local development, put `API_BIBLE_KEY` in the ignored `scripture-proxy/.dev.vars` file. Use a [Worker secret](https://developers.cloudflare.com/workers/configuration/secrets/) for production. The Worker’s text cache expires after seven days. Audio is requested on demand.
+Open `http://localhost:8080/`. The server hosts both the web app and its Scripture routes. For localhost Google sign-in, add `localhost` to Firebase Authentication’s authorized domains.
+
+### Deploy to a church host with Node support
+
+Set `API_BIBLE_KEY` as a server environment variable, run `node scripture-proxy/server.mjs`, and point the church domain at that server through the host’s HTTPS service. Set `HOST=0.0.0.0` if the host requires an external bind. Set `PORT` if your host supplies a port. Add the church’s hostname to Firebase Authentication’s authorized domains for Google sign-in.
+
+If GitHub Pages continues hosting the frontend, deploy the Node server on an HTTPS host and set `scriptureProxyUrl` in `scripture-config.js` to its public Scripture URL, such as `https://example.com/scripture`. Set `ALLOWED_ORIGINS` on the server to include the frontend’s origin. GitHub Pages uses WEB until it has a Scripture endpoint.

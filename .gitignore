@@ -1,4 +1,4 @@
-# Local Worker secrets and runtime data
+# Local server secrets
 .env
 .env.*
 .dev.vars

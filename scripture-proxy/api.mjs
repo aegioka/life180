@@ -18,9 +18,9 @@ class RequestError extends Error {
   }
 }
 
-async function requestChapter(env, kind, edition, chapter, query = '') {
+async function requestChapter(apiKey, kind, edition, chapter, query = '') {
   const response = await fetch(apiBase + '/' + kind + '/' + edition + '/chapters/' + chapter + query, {
-    headers: { 'api-key': env.API_BIBLE_KEY, Accept: 'application/json' },
+    headers: { 'api-key': apiKey, Accept: 'application/json' },
     redirect: 'error',
     signal: AbortSignal.timeout(12_000),
   });
@@ -33,23 +33,18 @@ async function requestChapter(env, kind, edition, chapter, query = '') {
   return { data, fumsToken: typeof meta?.fumsToken === 'string' ? meta.fumsToken : '' };
 }
 
-async function cachedChapter(url, path, load, lifetime) {
-  const cache = globalThis.caches?.default;
-  const cacheKey = new Request(new URL('/_life180_cache/v1/' + path, url));
-  const cached = await cache?.match(cacheKey);
-  if (cached) return cached.json();
+async function cachedChapter(cache, path, load, lifetime) {
+  const cached = cache.get(path);
+  if (cached) return cached;
   const data = await load();
-  const seconds = lifetime(data);
-  if (cache && seconds > 0) {
-    await cache.put(cacheKey, Response.json(data, { headers: { 'Cache-Control': 'public, max-age=' + seconds } }));
-  }
+  cache.set(path, data, lifetime(data));
   return data;
 }
 
-function readText(url, env, chapter) {
-  return cachedChapter(url, 'text/' + chapter, async () => {
+function readText(cache, apiKey, chapter) {
+  return cachedChapter(cache, 'text/' + chapter, async () => {
     const { data, fumsToken } = await requestChapter(
-      env, 'bibles', textEdition, chapter, '?include-notes=false&include-titles=true&include-verse-numbers=true',
+      apiKey, 'bibles', textEdition, chapter, '?include-notes=false&include-titles=true&include-verse-numbers=true',
     );
     if (typeof data.content !== 'string' || !data.content.trim()) {
       throw new RequestError(502, 'This chapter is missing its NIV text.');
@@ -58,9 +53,9 @@ function readText(url, env, chapter) {
   }, () => textCacheSeconds);
 }
 
-function readAudio(url, env, chapter) {
-  return cachedChapter(url, 'audio/' + chapter, async () => {
-    const { data, fumsToken } = await requestChapter(env, 'audio-bibles', audioEdition, chapter);
+function readAudio(cache, apiKey, chapter) {
+  return cachedChapter(cache, 'audio/' + chapter, async () => {
+    const { data, fumsToken } = await requestChapter(apiKey, 'audio-bibles', audioEdition, chapter);
     const resource = new URL(data.resourceUrl);
     const expiresAt = Number(data.expiresAt);
     if (resource.protocol !== 'https:' || resource.host !== audioHost || !Number.isFinite(expiresAt)) {
@@ -71,10 +66,9 @@ function readAudio(url, env, chapter) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, { apiKey, allowedOrigins, cache, allowRequest }) {
     const origin = request.headers.get('Origin');
-    const allowed = (env.ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim());
-    if (!origin || !allowed.includes(origin)) return new Response(null, { status: 403 });
+    if (!origin || !allowedOrigins.includes(origin)) return new Response(null, { status: 403 });
 
     const headers = new Headers({
       'Access-Control-Allow-Origin': origin,
@@ -96,18 +90,17 @@ export default {
     const audio = /^\/audio\/([A-Z0-9]{3}\.\d{1,3})(\/stream)?$/.exec(url.pathname);
     const chapters = reading && chaptersByDay[Number(reading[1]) - 1];
     if (!chapters && !(audio && chapterIds.has(audio[1]))) return json({ error: 'Reading not found.' }, 404);
-    if (!env.API_BIBLE_KEY) return json({ error: 'The NIV service is not configured.' }, 503);
+    if (!apiKey) return json({ error: 'The NIV service is not configured.' }, 503);
 
     try {
-      const limit = await env.SCRIPTURE_RATE_LIMIT?.limit({ key: request.headers.get('CF-Connecting-IP') ?? 'local' });
-      if (limit && !limit.success) return json({ error: 'Too many requests. Please try again in a minute.' }, 429);
+      if (!allowRequest()) return json({ error: 'Too many requests. Please try again in a minute.' }, 429);
 
       if (chapters) {
-        const results = await Promise.all(chapters.map(chapter => readText(url, env, chapter)));
+        const results = await Promise.all(chapters.map(chapter => readText(cache, apiKey, chapter)));
         return json({ chapters: results });
       }
 
-      const recording = await readAudio(url, env, audio[1]);
+      const recording = await readAudio(cache, apiKey, audio[1]);
       if (!audio[2]) return json({ copyright: recording.copyright, fumsToken: recording.fumsToken });
       const range = request.headers.get('Range');
       if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) return json({ error: 'Invalid audio range.' }, 416);

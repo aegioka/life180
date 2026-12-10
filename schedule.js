@@ -39,6 +39,17 @@ export function makeSchedule(start) {
   return { start, dates: Array.from({ length: TOTAL_DAYS }, (_, index) => addDays(start, index)) };
 }
 
+export function currentDayPatch(day, today, checks) {
+  const start = addDays(today, 1 - day);
+  const earlierReadings = Array.from({ length: day - 1 }, (_, index) => index + 1)
+    .filter(number => !checks[number]);
+  const patch = { schedule: makeSchedule(start) };
+  if (earlierReadings.length) {
+    patch.checks = Object.fromEntries(earlierReadings.map(number => [number, true]));
+  }
+  return patch;
+}
+
 export function progressFor({ schedule, checks }, today) {
   const completed = Object.values(checks).filter(Boolean).length;
   const overdue = [];

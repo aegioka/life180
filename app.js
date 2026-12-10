@@ -2,7 +2,7 @@ import { books, reference } from './books.js';
 import { plan } from './plan.js';
 import { cloudConfigured, connectCloud } from './cloud.js';
 import {
-  formatDate, localToday, makeSchedule, normalizeProgress, progressFor, reschedule,
+  currentDayPatch, formatDate, localToday, makeSchedule, normalizeProgress, progressFor, reschedule,
   TOTAL_DAYS, validDate,
 } from './schedule.js';
 
@@ -152,9 +152,12 @@ function readingPage(number, view, stats) {
         <section class="card daily card-inner" aria-label="${dayLabel}">
           <div class="day-heading">
             <span class="eyebrow">${day.section} · Day ${day.sectionDay}</span>
-            <button id="complete-button" class="button ${checked ? 'secondary' : 'gold-button'}" data-action="${progress.schedule ? 'complete' : 'start'}" data-day="${number}">
-              ${checked ? '✓ Completed · Undo' : progress.schedule ? 'Mark Complete' : 'Choose a start date'}
-            </button>
+            <div class="reading-actions">
+              <button id="complete-button" class="button ${checked ? 'secondary' : 'gold-button'}" data-action="${progress.schedule ? 'complete' : 'start'}" data-day="${number}">
+                ${checked ? '✓ Completed · Undo' : progress.schedule ? 'Mark Complete' : 'Choose a start date'}
+              </button>
+              ${view === 'day' ? `<button class="button quiet" data-action="set-current" data-day="${number}">Set as current day</button>` : ''}
+            </div>
           </div>
           <h2 class="reference">${day.passages.map(reference).join(' · ')}</h2>
           <p class="muted reading-meta">${dateText} · Day ${number} of ${TOTAL_DAYS}</p>
@@ -189,8 +192,8 @@ function readingPage(number, view, stats) {
 function progressCard({ completed, overdue, scheduledDay }) {
   const lastPending = plan.findLastIndex(day => !progress.checks[day.number]);
   const finish = progress.schedule?.dates[lastPending < 0 ? TOTAL_DAYS - 1 : lastPending];
-  return `<section class="card card-inner side-card" aria-labelledby="progress-title">
-    <span class="eyebrow">Life180</span><h2 id="progress-title" class="side-title">Your progress</h2>
+  return `<section class="card card-inner side-card progress-card" aria-labelledby="progress-title">
+    <h2 id="progress-title" class="side-title">Your progress</h2>
     <div class="small progress-label"><strong>Day ${scheduledDay} of ${TOTAL_DAYS}</strong><span>${completed} completed</span></div>
     <progress max="${TOTAL_DAYS}" value="${completed}" aria-label="${completed} of ${TOTAL_DAYS} readings completed"></progress>
     <dl class="stats">
@@ -389,6 +392,17 @@ function showStart(day = 0) {
     </form>`);
 }
 
+function showCurrentDay(number) {
+  const reading = plan[number - 1].passages.map(reference).join(' · ');
+  const completedEarly = plan.slice(0, number - 1).filter(day => !progress.checks[day.number]).length;
+  const completionText = completedEarly
+    ? `This will check off ${completedEarly} earlier ${completedEarly === 1 ? 'reading' : 'readings'}.`
+    : '';
+  showDialog('current-day', `<h2 id="dialog-title">Set day ${number} as current?</h2>
+    <p><strong>${reading}</strong> will be today’s reading. ${completionText} The rest of the plan will follow from today.</p>
+    <div class="dialog-actions">${closeButton}<button class="button" data-action="confirm-current" data-day="${number}">Set as current day</button></div>`);
+}
+
 function showReschedule() {
   const { overdue } = progressFor(progress, today);
   if (!overdue.length) return;
@@ -423,12 +437,20 @@ document.addEventListener('click', async event => {
   const button = event.target.closest('button[data-action]');
   if (!button) return;
   const { action, day, video } = button.dataset;
-  if (user && !cloudReady && ['start', 'reschedule', 'confirm-reschedule', 'complete', 'import-guest'].includes(action)) {
+  if (user && !cloudReady && ['start', 'reschedule', 'confirm-reschedule', 'set-current', 'confirm-current', 'complete', 'import-guest'].includes(action)) {
     showAccount();
     return;
   }
   if (action === 'close') dialog.close();
   if (action === 'start') showStart();
+  if (action === 'set-current') showCurrentDay(Number(day));
+  if (action === 'confirm-current') {
+    today = localToday();
+    save(currentDayPatch(Number(day), today, progress.checks));
+    dialog.close();
+    location.hash = '#today';
+    announcement.textContent = 'Day ' + day + ' is now your current reading.';
+  }
   if (action === 'reschedule') showReschedule();
   if (action === 'confirm-reschedule') {
     const schedule = reschedule(progress, today);

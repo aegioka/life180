@@ -14,43 +14,87 @@ const keyPrefix = 'life180-v1:';
 const bibleCache = new Map();
 let user = null;
 let cloud;
-let cloudReady = false;
+let syncSession;
 let cloudMessage = cloudConfigured ? 'Connecting to Google sign-in…' : 'Google sign-in requires site setup. Guest progress is saved in this browser.';
 let storageMessage = '';
 let filter = 'all';
 let today = localToday();
 let progress = readLocal('guest');
 
-function readLocal(owner) {
+function readStored(key) {
   try {
-    return normalizeProgress(JSON.parse(localStorage.getItem(keyPrefix + owner)));
+    return JSON.parse(localStorage.getItem(keyPrefix + key));
   } catch {
-    return normalizeProgress(null);
+    return null;
+  }
+}
+
+function readLocal(owner) {
+  return normalizeProgress(readStored(owner));
+}
+
+function writeStored(key, data) {
+  try {
+    localStorage.setItem(keyPrefix + key, JSON.stringify(data));
+    return true;
+  } catch {
+    return false;
   }
 }
 
 function cacheLocal() {
-  try {
-    localStorage.setItem(keyPrefix + (user?.uid ?? 'guest'), JSON.stringify(progress));
-    storageMessage = '';
-  } catch {
-    storageMessage = 'This browser could not save a local copy of your progress.';
-  }
+  const saved = writeStored(user?.uid ?? 'guest', progress);
+  storageMessage = saved ? '' : 'This browser could not save a local copy of your progress.';
+}
+
+function mergeProgress(base, patch) {
+  const merged = { ...base, ...patch };
+  if (base.checks || patch.checks) merged.checks = { ...base.checks, ...patch.checks };
+  return merged;
 }
 
 function save(patch) {
-  progress = { ...progress, ...patch, checks: { ...progress.checks, ...patch.checks } };
-  cacheLocal();
-  if (user) {
-    cloudMessage = 'Syncing progress…';
-    cloud.save(user.uid, patch).catch(syncError);
+  if (syncSession) {
+    syncSession.pending = mergeProgress(syncSession.pending, patch);
+    writeStored('pending:' + syncSession.uid, syncSession.pending);
+    cloudMessage = 'Changes saved here. Waiting to sync…';
   }
+  progress = mergeProgress(progress, patch);
+  cacheLocal();
   render({ preserveReader: true });
+  if (syncSession) void flushProgress(syncSession);
+}
+
+async function flushProgress(session) {
+  if (!cloud || session !== syncSession || session.writing || !Object.keys(session.pending).length) return;
+  session.writing = true;
+  cloudMessage = 'Changes saved here. Waiting to sync…';
+  refreshAccount();
+  const sent = session.pending;
+  try {
+    await cloud.save(session.uid, sent);
+  } catch (error) {
+    session.writing = false;
+    if (session === syncSession) syncError(error);
+    return;
+  }
+
+  if (session !== syncSession) return;
+  session.writing = false;
+  const remaining = {};
+  if (session.pending.schedule && session.pending.schedule !== sent.schedule) remaining.schedule = session.pending.schedule;
+  const checks = Object.entries(session.pending.checks ?? {}).filter(([day, checked]) => sent.checks?.[day] !== checked);
+  if (checks.length) remaining.checks = Object.fromEntries(checks);
+  session.pending = remaining;
+  writeStored('pending:' + session.uid, remaining);
+  cloudMessage = Object.keys(remaining).length ? 'Changes saved here. Waiting to sync…' : 'Progress synced.';
+  refreshAccount();
+  void flushProgress(session);
 }
 
 function syncError(error) {
   console.error('Life180 sync:', error.code ?? error.message);
-  cloudMessage = 'Cloud sync is unavailable. Your progress is saved here if browser storage is available.';
+  cloudMessage = 'Cloud sync is unavailable. Progress is saved in this browser when local storage is available.';
   refreshAccount();
 }
 
@@ -64,24 +108,38 @@ function refreshAccount() {
 if (cloudConfigured) {
   connectCloud(nextUser => {
     user = nextUser;
-    cloudReady = false;
+    syncSession = user ? { uid: user.uid, pending: readStored('pending:' + user.uid) ?? {}, ready: false, writing: false } : null;
     progress = readLocal(user?.uid ?? 'guest');
-    cloudMessage = user ? 'Connecting to your saved progress…' : 'Guest progress is saved in this browser.';
+    if (syncSession) progress = mergeProgress(progress, syncSession.pending);
+    cloudMessage = user ? 'Using this browser’s progress while cloud sync connects.' : 'Guest progress is saved in this browser.';
     if (dialog.open && dialog.dataset.kind === 'account') dialog.close();
     render({ preserveReader: true });
+    if (syncSession) void flushProgress(syncSession);
   }, (uid, data, metadata) => {
-    if (user?.uid !== uid) return;
-    cloudReady = true;
-    progress = normalizeProgress(data);
+    const session = syncSession;
+    if (session?.uid !== uid) return;
+    session.ready = true;
+    const previous = progress;
+    const remote = normalizeProgress(data);
+    const base = metadata.fromCache
+      ? mergeProgress(progress, { ...(remote.schedule ? { schedule: remote.schedule } : {}), checks: remote.checks })
+      : remote;
+    progress = mergeProgress(base, session.pending);
     cacheLocal();
-    cloudMessage = metadata.hasPendingWrites ? 'Syncing progress…'
-      : metadata.fromCache ? 'Showing saved progress. Waiting to reconnect.' : 'Progress synced.';
-    render({ preserveReader: true });
+    cloudMessage = metadata.hasPendingWrites || Object.keys(session.pending).length ? 'Changes saved here. Waiting to sync…'
+      : metadata.fromCache ? 'Showing this browser’s progress while cloud sync connects.' : 'Progress synced.';
+    if (JSON.stringify(previous) !== JSON.stringify(progress)) render({ preserveReader: true });
+    else refreshAccount();
   }, syncError).then(connection => {
     cloud = connection;
     const signIn = dialog.querySelector('[data-action="sign-in"]');
     if (signIn) signIn.disabled = false;
+    if (syncSession) void flushProgress(syncSession);
   }).catch(syncError);
+
+  window.addEventListener('online', () => {
+    if (syncSession) void flushProgress(syncSession);
+  });
 }
 
 function route() {
@@ -146,31 +204,38 @@ function readingPage(number, view, stats) {
   }) : view === 'today' ? 'Preview the first reading' : 'Plan preview';
   const started = progress.schedule && progress.schedule.start <= today;
   const dayLabel = view === 'today' ? 'Today’s reading' : 'Day ' + number;
-  return hero(view === 'today' ? 'Today’s reading' : 'Life180 reading', view === 'today' ? introduction() : '')
-    + `<div class="container content day-grid">
+  return `<div class="container content reading-dashboard">
+    <div class="dashboard-top">
+      <section class="daily" aria-label="${dayLabel}">
+        <div class="reading-heading">
+          <span class="eyebrow">${dayLabel}</span><span class="testament-label">${day.section}</span>
+        </div>
+        <div class="reading-title">
+          <h1 class="reference">${day.passages.map(reference).join(' · ')}</h1>
+          <p class="reading-meta">${dateText} <span aria-hidden="true">/</span> Day ${number} of ${TOTAL_DAYS}</p>
+        </div>
+        <div class="reading-actions">
+          <button id="complete-button" class="button ${checked ? 'secondary' : 'gold-button'}" data-action="${progress.schedule ? 'complete' : 'start'}" data-day="${number}">
+            ${checked ? '✓ Completed · Undo' : progress.schedule ? 'Mark Complete' : 'Choose a start date'}
+          </button>
+          ${view === 'day' ? `<button class="button quiet" data-action="set-current" data-day="${number}">Set as current day</button>` : ''}
+          <button class="button quiet jump-reading" data-action="jump-reading">Read passage <span aria-hidden="true">↓</span></button>
+        </div>
+        ${progress.schedule && !started ? '<p class="notice small">Your plan starts ' + formatDate(progress.schedule.start) + '. You can preview the readings or get a head start.</p>' : ''}
+        ${stats.completed === TOTAL_DAYS ? '<p class="notice">You finished all 180 readings.</p>' : ''}
+      </section>
+      ${progressCard(stats)}
+    </div>
+    <div class="dashboard-study">
       <div class="stack">
-        <section class="card daily card-inner" aria-label="${dayLabel}">
-          <div class="day-heading">
-            <span class="eyebrow">${day.section} · Day ${day.sectionDay}</span>
-            <div class="reading-actions">
-              <button id="complete-button" class="button ${checked ? 'secondary' : 'gold-button'}" data-action="${progress.schedule ? 'complete' : 'start'}" data-day="${number}">
-                ${checked ? '✓ Completed · Undo' : progress.schedule ? 'Mark Complete' : 'Choose a start date'}
-              </button>
-              ${view === 'day' ? `<button class="button quiet" data-action="set-current" data-day="${number}">Set as current day</button>` : ''}
-            </div>
-          </div>
-          <h2 class="reference">${day.passages.map(reference).join(' · ')}</h2>
-          <p class="muted reading-meta">${dateText} · Day ${number} of ${TOTAL_DAYS}</p>
-          ${progress.schedule && !started ? '<p class="notice small">Your plan starts ' + formatDate(progress.schedule.start) + '. You can preview the readings or get a head start.</p>' : ''}
-          ${stats.completed === TOTAL_DAYS ? '<p class="notice">You finished all 180 readings.</p>' : ''}
-        </section>
         <section class="card reader" data-reader-day="${number}" aria-labelledby="reader-title">
-          <div class="reader-heading"><h2 id="reader-title">Scripture</h2>
+          <div class="reader-heading">
+            <div><span class="eyebrow">World English Bible</span><h2 id="reader-title">Scripture</h2></div>
             <select aria-label="Jump to chapter" id="chapter-select" disabled><option>Jump to chapter</option></select>
           </div>
           <div class="reader-scroll" id="reader-scroll" role="region" aria-label="Scripture reading" tabindex="0"><p>Loading Scripture…</p></div>
           <div class="reader-footer">
-            <span>World English Bible</span>${day.passages.map(passage => {
+            <span>Other translations</span>${day.passages.map(passage => {
               const query = encodeURIComponent(reference(passage).replace('–', '-'));
               return `<a href="https://www.esv.org/${query}/" target="_blank" rel="noopener">ESV<span class="sr-only"> for ${reference(passage)} (new tab)</span></a>
                 <a href="https://www.biblegateway.com/passage/?search=${query}&amp;version=NIV" target="_blank" rel="noopener">NIV<span class="sr-only"> for ${reference(passage)} (new tab)</span></a>`;
@@ -182,11 +247,12 @@ function readingPage(number, view, stats) {
           ${number < TOTAL_DAYS ? `<a href="#day/${number + 1}">Next day →</a>` : ''}
         </nav>
       </div>
-      <aside class="stack" aria-label="Progress and study resources">
-        ${progressCard(stats)}
+      <aside class="stack" aria-label="Study resources">
         ${overviewCard(day)}
+        ${view === 'today' ? `<section class="about-plan"><h2>About Life180</h2>${introduction()}</section>` : ''}
       </aside>
-    </div>`;
+    </div>
+  </div>`;
 }
 
 function progressCard({ completed, overdue, scheduledDay }) {
@@ -194,13 +260,13 @@ function progressCard({ completed, overdue, scheduledDay }) {
   const finish = progress.schedule?.dates[lastPending < 0 ? TOTAL_DAYS - 1 : lastPending];
   return `<section class="card card-inner side-card progress-card" aria-labelledby="progress-title">
     <h2 id="progress-title" class="side-title">Your progress</h2>
-    <div class="small progress-label"><strong>Day ${scheduledDay} of ${TOTAL_DAYS}</strong><span>${completed} completed</span></div>
+    <div class="small progress-label"><strong>${completed}</strong><span>of ${TOTAL_DAYS} readings complete</span></div>
     <progress max="${TOTAL_DAYS}" value="${completed}" aria-label="${completed} of ${TOTAL_DAYS} readings completed"></progress>
     <dl class="stats">
-      <div><dt>Start date</dt><dd>${progress.schedule ? formatDate(progress.schedule.start) : 'Choose a date'}</dd></div>
+      <div><dt>Plan day</dt><dd>${scheduledDay} of ${TOTAL_DAYS}</dd></div>
       <div><dt>Plan finish</dt><dd>${finish ? formatDate(finish) : '—'}</dd></div>
     </dl>
-    <p class="small missed">${overdue.length} missed ${overdue.length === 1 ? 'day' : 'days'}</p>
+    ${overdue.length ? `<p class="small missed">${overdue.length} missed ${overdue.length === 1 ? 'day' : 'days'}</p>` : ''}
     ${overdue.length ? `<button class="button secondary" data-action="reschedule">Reschedule missed days</button>
     <a class="button secondary" href="#day/${overdue[0]}">Read oldest missed day</a>` : ''}
     <a class="button" href="#progress">See Full Progress</a>
@@ -416,10 +482,11 @@ function showReschedule() {
 
 function showAccount() {
   const guest = readLocal('guest');
-  const canImport = user && cloudReady && (guest.schedule || Object.values(guest.checks).some(Boolean));
+  const canImport = syncSession?.ready && (guest.schedule || Object.values(guest.checks).some(Boolean));
   showDialog('account', `<h2 id="dialog-title">Your account</h2>
     <p>${user ? 'You’re signed in with Google. Your Life180 progress can sync across devices.' : 'Sign in with Google on each device to sync your reading progress. You can also keep reading as a guest.'}</p>
     <p id="cloud-status" class="small muted" role="status"></p>
+    ${syncSession && Object.keys(syncSession.pending).length ? '<p><button type="button" class="button secondary" data-action="retry-sync">Retry sync</button></p>' : ''}
     ${canImport ? '<p><button type="button" class="button secondary" data-action="import-guest">Bring in guest progress</button></p>' : ''}
     <div class="dialog-actions">${closeButton}
       ${user ? '<button type="button" class="button" data-action="sign-out">Sign out</button>'
@@ -437,12 +504,14 @@ document.addEventListener('click', async event => {
   const button = event.target.closest('button[data-action]');
   if (!button) return;
   const { action, day, video } = button.dataset;
-  if (user && !cloudReady && ['start', 'reschedule', 'confirm-reschedule', 'set-current', 'confirm-current', 'complete', 'import-guest'].includes(action)) {
-    showAccount();
-    return;
-  }
   if (action === 'close') dialog.close();
+  if (action === 'retry-sync' && syncSession) void flushProgress(syncSession);
   if (action === 'start') showStart();
+  if (action === 'jump-reading') {
+    const reader = document.getElementById('reader-scroll');
+    reader.closest('section').scrollIntoView({ block: 'start' });
+    reader.focus({ preventScroll: true });
+  }
   if (action === 'set-current') showCurrentDay(Number(day));
   if (action === 'confirm-current') {
     today = localToday();
@@ -516,11 +585,6 @@ document.addEventListener('change', event => {
   }
   if (target.dataset.check) {
     const day = Number(target.dataset.check);
-    if (user && !cloudReady) {
-      target.checked = Boolean(progress.checks[day]);
-      showAccount();
-      return;
-    }
     if (progress.schedule) updateCheck(day, target.checked);
     else {
       target.checked = false;
@@ -532,7 +596,6 @@ document.addEventListener('change', event => {
 dialog.addEventListener('submit', event => {
   if (event.target.id !== 'start-form') return;
   event.preventDefault();
-  if (user && !cloudReady) { showAccount(); return; }
   const date = document.getElementById('start-date').value;
   if (!validDate(date) || date > '9899-12-31') {
     document.getElementById('date-error').textContent = 'Choose a valid start date.';

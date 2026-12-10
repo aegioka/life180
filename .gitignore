@@ -1,0 +1,6 @@
+# Local Worker secrets and runtime data
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+.wrangler/

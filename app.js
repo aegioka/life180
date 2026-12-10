@@ -1,5 +1,6 @@
 import { books, reference } from './books.js';
 import { plan } from './plan.js';
+import { nivEnabled, renderNivReading, setupAudio } from './scripture.js';
 import { cloudConfigured, connectCloud } from './cloud.js';
 import {
   currentDayPatch, formatDate, localToday, makeSchedule, normalizeProgress, progressFor, reschedule,
@@ -177,13 +178,16 @@ function render({ preserveReader = false } = {}) {
     else anchor.removeAttribute('aria-current');
   }
   accountButton.textContent = user ? 'Account ✓' : 'Account';
+  if (!previousReader) app.querySelector('audio')?.pause();
   app.innerHTML = currentRoute.view === 'progress' ? progressPage(stats) : readingPage(day, currentRoute.view, stats);
   if (currentRoute.view !== 'progress') {
     if (previousReader) {
       app.querySelector('[data-reader-day]').replaceWith(previousReader);
       previousReader.querySelector('.reader-scroll').scrollTop = scrollTop;
     } else {
-      void loadReading(plan[day - 1]);
+      const reading = plan[day - 1];
+      setupAudio(app.querySelector('[data-reader-day]'), reading);
+      void loadReading(reading);
     }
     if (previousOverview) app.querySelector('[data-overview-day]')?.replaceWith(previousOverview);
   }
@@ -230,12 +234,24 @@ function readingPage(number, view, stats) {
       <div class="stack">
         <section class="card reader" data-reader-day="${number}" aria-labelledby="reader-title">
           <div class="reader-heading">
-            <div><span class="eyebrow">World English Bible</span><h2 id="reader-title">Scripture</h2></div>
+            <div><span class="eyebrow">${nivEnabled ? 'New International Version (NIV11)' : 'World English Bible'}</span><h2 id="reader-title">Scripture</h2></div>
             <select aria-label="Jump to chapter" id="chapter-select" disabled><option>Jump to chapter</option></select>
           </div>
+          ${nivEnabled ? `<section class="audio-panel" aria-labelledby="audio-title">
+            <div><h3 id="audio-title">Listen to Scripture</h3><p>Anglicised NIV (NIVUK) · David Suchet</p></div>
+            <div class="audio-options">
+              <select aria-label="Audio chapter"></select>
+              <button class="button" type="button">Play chapter</button>
+            </div>
+            <audio controls controlslist="nodownload" preload="none" crossorigin="anonymous" hidden></audio>
+            <p class="audio-status" role="status"></p>
+            <p class="audio-copyright"></p>
+            <a href="./scripture-copyright.html">Audio copyright</a>
+          </section>` : ''}
           <div class="reader-scroll" id="reader-scroll" role="region" aria-label="Scripture reading" tabindex="0"><p>Loading Scripture…</p></div>
+          ${nivEnabled ? '<p class="niv-copyright"></p>' : ''}
           <div class="reader-footer">
-            <span>Other translations</span>${day.passages.map(passage => {
+            ${nivEnabled ? '<a href="./scripture-copyright.html">Copyright</a><a href="https://api.bible/">Powered by API.Bible</a>' : '<span>Other translations</span>'}${day.passages.map(passage => {
               const query = encodeURIComponent(reference(passage).replace('–', '-'));
               return `<a href="https://www.esv.org/${query}/" target="_blank" rel="noopener">ESV<span class="sr-only"> for ${reference(passage)} (new tab)</span></a>
                 <a href="https://www.biblegateway.com/passage/?search=${query}&amp;version=NIV" target="_blank" rel="noopener">NIV<span class="sr-only"> for ${reference(passage)} (new tab)</span></a>`;
@@ -304,6 +320,10 @@ async function loadReading(day) {
   const reader = wrapper.querySelector('.reader-scroll');
   const selector = wrapper.querySelector('select');
   try {
+    if (nivEnabled) {
+      await renderNivReading(wrapper, day);
+      return;
+    }
     const chapters = await Promise.all(day.passages.map(async ({ book, first, last }) => {
       if (!bibleCache.has(book)) {
         const request = fetch('./bible/' + book + '.json').then(response => {
@@ -353,8 +373,11 @@ async function loadReading(day) {
     reader.replaceChildren(content);
     selector.replaceChildren(...options);
     selector.disabled = false;
-  } catch {
-    reader.innerHTML = '<p>Scripture could not load. <button class="button secondary" data-action="retry" data-day="' + day.number + '">Try again</button></p>';
+  } catch (error) {
+    reader.innerHTML = '<p><span></span> <button class="button secondary" data-action="retry" data-day="' + day.number + '">Try again</button></p>';
+    reader.querySelector('span').textContent = nivEnabled && error.message
+      ? 'NIV Scripture could not load. ' + error.message
+      : 'Scripture could not load.';
   }
 }
 

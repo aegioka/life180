@@ -159,6 +159,32 @@ progress::-moz-progress-bar { background: var(--sage); }
 .overview + .overview { border-top: 1px solid var(--line); margin-top: 1.05rem; padding-top: 1rem; }
 .overview h3 { font-size: 1.65rem; margin: 0; }
 .overview p { margin: .4rem 0 .7rem; }
+
+.audio-panel {
+  display: grid;
+  gap: .6rem;
+  padding: .95rem clamp(1rem, 3vw, 1.75rem);
+  background: #eef2e8;
+  color: var(--deep);
+  border-bottom: 1px solid var(--line);
+}
+.audio-panel h3 { font-size: 1.6rem; margin: 0 0 .15rem; }
+.audio-panel p { margin: 0; font-size: .82rem; }
+.audio-panel p:empty, .niv-copyright:empty { display: none; }
+.audio-panel a { justify-self: start; font-size: .78rem; text-underline-offset: .2em; }
+.audio-options { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.audio-options select { min-height: 2.65rem; max-width: 100%; padding: .4rem .65rem; background: var(--white); border: 1px solid #a9ac9d; border-radius: .5rem; color: var(--ink); }
+.audio-panel audio { width: 100%; }
+.audio-copyright, .niv-copyright { color: var(--muted); }
+.niv-copyright { margin: 0; padding: .6rem 1rem; border-top: 1px solid var(--line); font-size: .78rem; }
+.niv-chapter .s, .niv-chapter .s1, .niv-chapter .s2, .niv-chapter .s3,
+.niv-chapter .ms, .niv-chapter .ms1, .niv-chapter .cl, .niv-chapter .qa { font-weight: 700; }
+.niv-chapter .q1 { padding-inline-start: .9rem; }
+.niv-chapter .q2 { padding-inline-start: 1.6rem; }
+.niv-chapter .q3, .niv-chapter .q4 { padding-inline-start: 2.3rem; }
+.niv-chapter span.verse-number { vertical-align: super; }
+.niv-chapter .nd { font-variant: small-caps; }
+
 .video { margin-top: .8rem; }
 .video-player {
   position: relative;

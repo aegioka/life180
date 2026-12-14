@@ -112,7 +112,7 @@ if (cloudConfigured) {
     progress = readLocal(user?.uid ?? 'guest');
     if (syncSession) progress = mergeProgress(progress, syncSession.pending);
     cloudMessage = user ? 'Using this browser’s progress while cloud sync connects.' : 'Guest progress is saved in this browser.';
-    if (dialog.open && dialog.dataset.kind === 'account') dialog.close();
+    if (dialog.open && ['account', 'restart'].includes(dialog.dataset.kind)) dialog.close();
     render({ preserveReader: true });
     if (syncSession) void flushProgress(syncSession);
   }, (uid, data, metadata) => {
@@ -287,6 +287,7 @@ function progressCard(plan, { completed, overdue, scheduledDay }) {
     ${overdue.length ? `<button class="button secondary" data-action="reschedule">Reschedule missed days</button>
     <a class="button secondary" href="#day/${overdue[0]}">Read oldest missed day</a>` : ''}
     <a class="button" href="#progress">See Full Progress</a>
+    ${progress.schedule ? '<button class="button secondary" data-action="restart">Restart plan</button>' : ''}
     ${storageMessage ? `<p class="small notice">${storageMessage}</p>` : ''}
     <p id="visible-sync-status" class="small muted" role="status"></p>
   </section>`;
@@ -331,7 +332,9 @@ function progressPage(plan, { completed, overdue, scheduledDay }) {
             ['all', 'All 180 days'], ['remaining', 'Incomplete'], ['complete', 'Completed'], ['missed', 'Missed days'],
           ].map(([value, label]) => `<option value="${value}" ${filter === value ? 'selected' : ''}>${label}</option>`).join('')}</select>
         </label>
-        ${!progress.schedule ? '<button class="button" data-action="start">Start plan</button>' : ''}
+        ${progress.schedule
+          ? '<button class="button secondary" data-action="restart">Restart plan</button>'
+          : '<button class="button" data-action="start">Start plan</button>'}
         ${overdue.length ? '<button class="button secondary" data-action="reschedule">Reschedule missed days</button>' : ''}
         <a class="button" href="#today">Back to Today</a>
       </div>
@@ -407,24 +410,30 @@ function showDialog(kind, markup) {
 
 const closeButton = '<button type="button" data-action="close" class="button secondary">Close</button>';
 
-function showStart(readingId = 0, setCurrent = false) {
-  showDialog('start', `<h2 id="dialog-title">${setCurrent ? 'Set as current day' : 'Start your Life180 plan'}</h2>
+function showStart({ readingId = 0, mode = 'start' } = {}) {
+  const setCurrent = mode === 'current';
+  const restart = mode === 'restart';
+  const order = restart ? progress.schedule?.order : 'old-first';
+  const title = restart ? 'Restart your Life180 plan' : setCurrent ? 'Set as current day' : 'Start your Life180 plan';
+  const submit = restart ? 'Restart plan' : setCurrent ? 'Set as current day' : readingId ? 'Start and mark complete' : 'Start plan';
+  showDialog(mode, `<h2 id="dialog-title">${title}</h2>
     <p>${setCurrent ? 'Earlier readings in the order you choose will be marked complete.' : 'Choose which testament to read first and when to begin.'}</p>
-    <form id="start-form" data-reading-id="${readingId}" data-set-current="${setCurrent}">
+    ${restart ? `<p class="notice">Restarting clears all completed readings for ${user ? 'your signed-in account across devices' : 'your guest plan in this browser'}.</p>` : ''}
+    <form id="start-form" data-reading-id="${readingId}">
       <label for="plan-order">Reading order</label>
       <select id="plan-order" class="filter" autofocus>
         <option value="old-first">Start with Old Testament</option>
-        <option value="new-first">Start with New Testament</option>
+        <option value="new-first" ${order === 'new-first' ? 'selected' : ''}>Start with New Testament</option>
       </select>
       ${setCurrent ? '' : `<label for="start-date">Start date</label>
-        <input type="date" id="start-date" min="1900-01-01" max="9899-12-31" value="${today}" required>`}
+        <input type="date" id="start-date" min="1900-01-01" max="9899-12-31" value="${localToday()}" required>`}
       <p id="date-error" class="small" role="alert"></p>
-      <div class="dialog-actions">${closeButton}<button class="button" type="submit">${setCurrent ? 'Set as current day' : readingId ? 'Start and mark complete' : 'Start plan'}</button></div>
+      <div class="dialog-actions">${restart ? '<button type="button" data-action="close" class="button secondary">Cancel</button>' : closeButton}<button class="button" type="submit">${submit}</button></div>
     </form>`);
 }
 
 function showCurrentDay(id) {
-  if (!progress.schedule) return showStart(id, true);
+  if (!progress.schedule) return showStart({ readingId: id, mode: 'current' });
   const plan = planFor(progress.schedule.order);
   const day = plan.find(reading => reading.id === id);
   const { number } = day;
@@ -478,6 +487,7 @@ document.addEventListener('click', async event => {
   if (action === 'close') dialog.close();
   if (action === 'retry-sync' && syncSession) void flushProgress(syncSession);
   if (action === 'start') showStart();
+  if (action === 'restart') showStart({ mode: 'restart' });
   if (action === 'jump-reading') {
     const reader = document.getElementById('reader-scroll');
     reader.closest('section').scrollIntoView({ block: 'start' });
@@ -551,7 +561,7 @@ document.addEventListener('change', event => {
     if (progress.schedule) updateCheck(day, target.checked);
     else {
       target.checked = false;
-      showStart(day);
+      showStart({ readingId: day });
     }
   }
 });
@@ -567,8 +577,14 @@ dialog.addEventListener('submit', event => {
     return;
   }
   const readingId = Number(event.target.dataset.readingId);
-  const setCurrent = event.target.dataset.setCurrent === 'true';
-  if (setCurrent) {
+  const mode = dialog.dataset.kind;
+  if (mode === 'restart') {
+    // Send every unchecked value so the sync merge clears checkmarks from other devices too.
+    const checks = Object.fromEntries(planFor(order).map(({ id }) => [id, false]));
+    filter = 'all';
+    save({ schedule: makeSchedule(date, order), checks });
+    announcement.textContent = 'Your plan was restarted. All readings are unchecked.';
+  } else if (mode === 'current') {
     const number = planFor(order).find(reading => reading.id === readingId).number;
     save(currentDayPatch(number, today, progress.checks, order));
     announcement.textContent = 'Day ' + number + ' is now your current reading.';
@@ -576,7 +592,7 @@ dialog.addEventListener('submit', event => {
     save({ schedule: makeSchedule(date, order), ...(readingId ? { checks: { [readingId]: true } } : {}) });
   }
   dialog.close();
-  if (setCurrent || !readingId) location.hash = '#today';
+  if (mode !== 'start' || !readingId) location.hash = '#today';
 });
 
 accountButton.addEventListener('click', showAccount);

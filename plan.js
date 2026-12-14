@@ -72,7 +72,16 @@ export const plan = sections.flatMap(([section, rows]) => rows.trim().split('\n'
   }));
 })).map((day, index) => ({
   ...day,
+  id: index + 1,
   number: index + 1,
   sectionDay: index < 140 ? index + 1 : index - 139,
 }));
 
+const newTestamentStart = plan.findIndex(day => day.section === 'New Testament');
+const newFirstPlan = [...plan.slice(newTestamentStart), ...plan.slice(0, newTestamentStart)]
+  .map((day, index) => ({ ...day, number: index + 1 }));
+
+export function planFor(order) {
+  // Day numbers follow the chosen order; checkmarks use IDs shared by both orders.
+  return order === 'new-first' ? newFirstPlan : plan;
+}

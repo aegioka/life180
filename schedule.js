@@ -1,3 +1,5 @@
+import { planFor } from './plan.js?v=testament-order';
+
 export const TOTAL_DAYS = 180;
 const millisecondsPerDay = 86_400_000;
 
@@ -32,20 +34,20 @@ export function normalizeProgress(data) {
     && dates.every((date, index) => validDate(date) && (!index || date >= dates[index - 1]));
   const checks = Object.entries(data?.checks ?? {}).filter(([day, checked]) =>
     /^[1-9]\d{0,2}$/.test(day) && Number(day) <= TOTAL_DAYS && typeof checked === 'boolean');
-  return { schedule: validSchedule ? schedule : null, checks: Object.fromEntries(checks) };
+  const order = schedule?.order === 'new-first' ? 'new-first' : 'old-first';
+  return { schedule: validSchedule ? { start: schedule.start, dates, order } : null, checks: Object.fromEntries(checks) };
 }
 
-export function makeSchedule(start) {
-  return { start, dates: Array.from({ length: TOTAL_DAYS }, (_, index) => addDays(start, index)) };
+export function makeSchedule(start, order = 'old-first') {
+  return { start, order, dates: Array.from({ length: TOTAL_DAYS }, (_, index) => addDays(start, index)) };
 }
 
-export function currentDayPatch(day, today, checks) {
+export function currentDayPatch(day, today, checks, order = 'old-first') {
   const start = addDays(today, 1 - day);
-  const earlierReadings = Array.from({ length: day - 1 }, (_, index) => index + 1)
-    .filter(number => !checks[number]);
-  const patch = { schedule: makeSchedule(start) };
+  const earlierReadings = planFor(order).slice(0, day - 1).filter(reading => !checks[reading.id]);
+  const patch = { schedule: makeSchedule(start, order) };
   if (earlierReadings.length) {
-    patch.checks = Object.fromEntries(earlierReadings.map(number => [number, true]));
+    patch.checks = Object.fromEntries(earlierReadings.map(reading => [reading.id, true]));
   }
   return patch;
 }
@@ -53,14 +55,15 @@ export function currentDayPatch(day, today, checks) {
 export function progressFor({ schedule, checks }, today) {
   const completed = Object.values(checks).filter(Boolean).length;
   const overdue = [];
+  const plan = planFor(schedule?.order);
   let scheduledDay = 1;
   if (schedule) {
     schedule.dates.forEach((date, index) => {
       if (date <= today) scheduledDay = index + 1;
-      if (date < today && !checks[index + 1]) overdue.push(index + 1);
+      if (date < today && !checks[plan[index].id]) overdue.push(index + 1);
     });
   }
-  const firstDueToday = schedule?.dates.findIndex((date, index) => date === today && !checks[index + 1]);
+  const firstDueToday = schedule?.dates.findIndex((date, index) => date === today && !checks[plan[index].id]);
   if (firstDueToday >= 0) scheduledDay = firstDueToday + 1;
   return { completed, overdue, scheduledDay };
 }
@@ -69,12 +72,13 @@ export function reschedule({ schedule, checks }, today) {
   const { overdue } = progressFor({ schedule, checks }, today);
   if (!overdue.length) return schedule;
   const dates = [...schedule.dates];
+  const plan = planFor(schedule.order);
   let nextDate = today;
   // Keep the original slot order. Ahead-of-schedule completions do not consume a future day.
   for (let i = overdue[0] - 1; i < dates.length; i++) {
     dates[i] = nextDate;
-    if (!checks[i + 1]) nextDate = addDays(nextDate, 1);
+    if (!checks[plan[i].id]) nextDate = addDays(nextDate, 1);
   }
-  return { start: schedule.start, dates };
+  return { ...schedule, dates };
 }
 

@@ -1,6 +1,6 @@
 # Life180
 
-An independent web companion to Gateway Franklin’s Life180 Bible reading plan. It follows the Old Testament for 140 days, then the New Testament for 40 days. Day 21 includes Numbers 28, which the printed 2026 card skips.
+An independent web companion to Gateway Franklin’s Life180 Bible reading plan. Readers can start with the 140-day Old Testament or the 40-day New Testament. Day 21 includes Numbers 28, which the printed 2026 card skips.
 
 ## NIV text and audio
 
